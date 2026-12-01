@@ -91,10 +91,8 @@ $stmt = $pdo->query("SELECT
     LEFT JOIN gastos g ON p.gasto_id = g.ID 
     LEFT JOIN detalle d ON g.ID_Detalle = d.ID 
     $where
-    ORDER BY 
-        p.Estado DESC, 
-        CASE WHEN p.Estado = 'Pendiente' THEN p.Fecha_Vencimiento END ASC,
-        p.Fecha_Vencimiento DESC 
+     ORDER BY p.Estado DESC, 
+    p.Fecha_Vencimiento DESC 
     LIMIT 30");
 
 $fecha_actual_formateada = date('d/m/Y');
@@ -586,8 +584,7 @@ try {
                         $pagos_array = $stmt->fetchAll();
 
                         $valores_referencia = [];
-                        $referencia_query = $pdo->query("SELECT Cuenta, Valor FROM pagos WHERE Estado = 'Pagado' ORDER BY estado DESC, CASE WHEN estado = 'Pendiente' THEN Fecha_Vencimiento END ASC, Fecha_Vencimiento DESC;
-                        ");
+                        $referencia_query = $pdo->query("SELECT Cuenta, Valor FROM pagos WHERE Estado = 'Pagado' ORDER BY Fecha_Vencimiento DESC");
                         while ($ref = $referencia_query->fetch()) {
                             if (!isset($valores_referencia[$ref['Cuenta']])) {
                                 $valores_referencia[$ref['Cuenta']] = (float)$ref['Valor'];
