@@ -4,7 +4,6 @@ include('../bd.php');
 
 $id = $_GET['id'] ?? null;
 
-
 // Obtener los datos del pago si el ID está presente
 if ($id) {
     $sql = "SELECT p.*, d.Detalle AS descripcion_gasto
@@ -13,13 +12,11 @@ if ($id) {
             LEFT JOIN detalle d ON g.ID_Detalle = d.ID
             WHERE p.ID = ?";
 
-    // Verifica que la consulta se haya preparado correctamente
     if ($stmt = $conexion->prepare($sql)) {
         $stmt->bind_param('i', $id);
         $stmt->execute();
         $resultado = $stmt->get_result()->fetch_assoc();
     } else {
-        // Si la consulta no se prepara correctamente, muestra el error
         die("Error al preparar la consulta: " . $conexion->error);
     }
 }
@@ -41,7 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $tiempo_pago = (int)($_POST['tiempo_pago'] ?? 0);
         $metodo_pago = $_POST['metodo_pago'] ?? 'debito';
         $automatico = isset($_POST['automatico']) ? 1 : 0;
-        $medio_auto = ((int)($_POST['medio_pago_auto'] ?? 1) === 2) ? 2 : 1; // con qué se cobra si es automático
+        $medio_auto = ((int)($_POST['medio_pago_auto'] ?? 1) === 2) ? 2 : 1;
 
         $es_tarjeta = esCuentaTarjeta($cuenta);
         if ($es_tarjeta) {
@@ -49,11 +46,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         }
         $pasa_a_pagado = ($estado == 'Pagado' && $estado_antiguo != 'Pagado');
 
+        // Solo asignar fecha de pago si el estado es 'Pagado'
         if ($estado === 'Pagado') {
-            // Si pasa a Pagado y el usuario no puso fecha manual, usa la actual. Si ya estaba Pagado, conserva la del input.
             $fecha = !empty($_POST['fecha']) ? $_POST['fecha'] : $fecha_actual_hora_actual;
         } else {
-            // Si sigue Pendiente (u otro estado no pagado), mantiene la fecha de pago en cero
             $fecha = '0000-00-00 00:00:00';
         }
 
@@ -75,14 +71,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $pdo->beginTransaction();
 
         // El crédito y el gasto solo se registran al pasar de Pendiente a Pagado
-        // (antes se sumaba a la tarjeta en cualquier guardado, incluso sin pagar)
         if ($pasa_a_pagado) {
-            // La tarjeta siempre se paga con dinero propio
             if ($es_tarjeta) {
                 $metodo_pago = 'debito';
             }
 
-            // Si es crédito, suma el valor a la deuda de la tarjeta
             $configuracionPago = procesarLogicaMetodoPago($pdo, $valor, $metodo_pago, $cuenta, $fecha);
             $origen_dinero = $configuracionPago['origen'];
             $id_medio_pago = $configuracionPago['id_medio'];
@@ -111,7 +104,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 throw new Exception("No se pudo obtener la información del gasto asociado.");
             }
 
-            // Registrar el gasto (si la tarjeta no tuvo uso, no hay nada que registrar)
             if (!($es_tarjeta && $valor <= 0)) {
                 $stmt = $pdo->prepare("
                     INSERT INTO gastos (ID_Detalle, ID_Categoria_Gastos, Valor, Fecha, fuente_dinero, id_medio_pago)
@@ -154,7 +146,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
             // Evitar duplicar la tarjeta si ya existe otro ciclo pendiente
             if ($programar_siguiente && $es_tarjeta) {
-                // ¿Ya existe la factura pendiente del siguiente ciclo? (se crea sola con la primera compra con crédito)
                 $stmt_dup = $pdo->prepare("SELECT COUNT(*) FROM pagos WHERE Cuenta = ? AND Estado = 'Pendiente' AND DATE(Fecha_Vencimiento) = ?");
                 $stmt_dup->execute([$cuenta, siguienteVencimiento($fecha_vencimiento, $cuenta)]);
                 if ((int)$stmt_dup->fetchColumn() > 0) {
@@ -163,7 +154,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             }
 
             if ($programar_siguiente) {
-                // La tarjeta vence siempre el día 10 y el nuevo ciclo parte en $0
                 $fecha_siguiente_mes = siguienteVencimiento($fecha_vencimiento, $cuenta);
                 $valor_siguiente = $es_tarjeta ? 0 : $valor;
 
@@ -173,17 +163,53 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
                 $mensaje = ["tipo" => "success", "texto" => "Pago actualizado exitosamente y se programó el pago para el " . date('d/m/Y', strtotime($fecha_siguiente_mes)) . "."];
             }
+
+            // Si es tarjeta de crédito, avanzar cuotas compartidas y sumarlas al siguiente ciclo pendiente
+            if ($es_tarjeta) {
+                $stmt_comp = $pdo->query("SELECT * FROM compras_compartidas_tc WHERE estado = 'Activa'");
+                $activas = $stmt_comp->fetchAll(PDO::FETCH_ASSOC);
+                $monto_proximo_ciclo = 0;
+
+                foreach ($activas as $compra) {
+                    $nuevas_pagadas = (int)$compra['cuotas_pagadas'] + 1;
+                    $totales = (int)$compra['cuotas_totales'];
+
+                    if ($nuevas_pagadas >= $totales) {
+                        $upd = $pdo->prepare("UPDATE compras_compartidas_tc SET cuotas_pagadas = ?, estado = 'Finalizada' WHERE ID = ?");
+                        $upd->execute([$totales, $compra['ID']]);
+                    } else {
+                        $upd = $pdo->prepare("UPDATE compras_compartidas_tc SET cuotas_pagadas = ? WHERE ID = ?");
+                        $upd->execute([$nuevas_pagadas, $compra['ID']]);
+                        $monto_proximo_ciclo += (int)$compra['monto_cuota'];
+                    }
+                }
+
+                if ($monto_proximo_ciclo > 0) {
+                    $stmt_tc = $pdo->prepare("
+                        UPDATE pagos 
+                        SET Valor = Valor + ? 
+                        WHERE Cuenta = ? AND Estado = 'Pendiente' 
+                        ORDER BY Fecha_Vencimiento ASC LIMIT 1
+                    ");
+                    $stmt_tc->execute([$monto_proximo_ciclo, $cuenta]);
+                }
+            }
         }
 
         $pdo->commit();
+
+        // Recargar los datos actualizados para reflejarlos en el formulario
+        if ($id && $stmt = $conexion->prepare("SELECT p.*, d.Detalle AS descripcion_gasto FROM pagos p LEFT JOIN gastos g ON p.gasto_id = g.ID LEFT JOIN detalle d ON g.ID_Detalle = d.ID WHERE p.ID = ?")) {
+            $stmt->bind_param('i', $id);
+            $stmt->execute();
+            $resultado = $stmt->get_result()->fetch_assoc();
+        }
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         $mensaje = ["tipo" => "danger", "texto" => $e->getMessage()];
     }
 }
-
 ?>
-
 
 <!DOCTYPE html>
 <html lang="es">
@@ -267,14 +293,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 <h2><i class="fas fa-money-bill-wave me-2"></i>Editar Pago Mensual</h2>
             </div>
 
-            <?php
-            if (isset($mensaje)): ?>
+            <?php if (isset($mensaje)): ?>
                 <div class="alert alert-<?php echo $mensaje['tipo']; ?> alert-dismissible fade show" role="alert">
                     <?php echo $mensaje['texto']; ?>
                     <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
                 </div>
-            <?php endif;
-            ?>
+            <?php endif; ?>
 
             <form method="POST" id="pagoForm" class="needs-validation" novalidate>
                 <input type="hidden" name="estado_antiguo" value="<?php echo htmlspecialchars($resultado['Estado'], ENT_QUOTES, 'UTF-8'); ?>">
@@ -313,13 +337,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     $gastoSeleccionado = isset($resultado['gasto_id']) && is_numeric($resultado['gasto_id'])
                         ? (int)$resultado['gasto_id']
                         : 0;
-
-
                     ?>
 
-
                     <select name="gasto_id" id="gasto_id" class="form-select">
-
                         <option value="" <?= $gastoSeleccionado === 0 ? 'selected' : '' ?>>
                             Seleccione un gasto
                         </option>
@@ -330,18 +350,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                                 data-categoria="<?= htmlspecialchars($fila['ID_Categoria_Gastos']); ?>"
                                 data-modulo="<?= htmlspecialchars($fila['tipo']); ?>"
                                 <?= $gastoSeleccionado === (int)$fila['ID'] ? 'selected' : '' ?>>
-
                                 <?= htmlspecialchars($fila['Descripcion']); ?>
                                 - <?= htmlspecialchars($fila['categoria']); ?>
                                 / <?= nombreModulo((int)$fila['tipo']); ?>
                             </option>
                         <?php endforeach; ?>
-
                     </select>
-
-
-
-
                 </div>
 
                 <div class="row">
@@ -353,7 +367,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                         <datalist id="pagadores">
                             <?php foreach ($pagadores as $pagador): ?>
                                 <option value="<?php echo htmlspecialchars($pagador['quien_paga']); ?>">
-                                <?php endforeach; ?>
+                            <?php endforeach; ?>
                         </datalist>
                         <div class="invalid-feedback">Por favor ingrese quién realiza el pago</div>
                     </div>
@@ -366,7 +380,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                         <datalist id="cuentas">
                             <?php foreach ($cuentas as $cuenta): ?>
                                 <option value="<?php echo htmlspecialchars($cuenta['Cuenta']); ?>">
-                                <?php endforeach; ?>
+                            <?php endforeach; ?>
                         </datalist>
                         <div class="invalid-feedback">Por favor seleccione una cuenta</div>
                     </div>
@@ -414,11 +428,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     </div>
                 </div>
 
-
                 <div class="row">
-
                     <div class="col-md-6 mb-4">
-                        <label for="fecha" class="form-label fw-bold">
+                        <label for="fecha_vencimiento" class="form-label fw-bold">
                             <i class="fas fa-hourglass-half me-2"></i>Fecha de Vencimiento
                         </label>
                         <input type="date"
@@ -444,11 +456,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                             id="fecha"
                             name="fecha"
                             value="<?php echo $fecha_pago_val; ?>">
+                        <div class="form-text">Se completa automáticamente al cambiar el estado a Pagado.</div>
                         <div class="invalid-feedback">Por favor ingrese una fecha válida</div>
                     </div>
-
                 </div>
-
 
                 <div class="mb-4">
                     <label for="estado" class="form-label fw-bold">
@@ -458,25 +469,19 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     <select class="form-select" id="estado" name="estado" required>
                         <option value="">Seleccione un estado...</option>
                         <?php
-                        // Ejecutar la consulta
                         $query = "SELECT DISTINCT Estado FROM `pagos`;";
-
-                        // Verificar si la consulta se ejecutó correctamente
                         if ($stmt3 = $conexion->query($query)) {
-                            // Usar mysqli_fetch_assoc para obtener los resultados
-                            while ($estado = $stmt3->fetch_assoc()) {
-                                $selected = ($estado['Estado'] == $resultado['Estado']) ? 'selected' : '';
-                                echo "<option value='{$estado['Estado']}' {$selected}>{$estado['Estado']}</option>";
+                            while ($estado_row = $stmt3->fetch_assoc()) {
+                                $selected = ($estado_row['Estado'] == $resultado['Estado']) ? 'selected' : '';
+                                echo "<option value='{$estado_row['Estado']}' {$selected}>{$estado_row['Estado']}</option>";
                             }
                         } else {
-                            // Si la consulta falla, mostrar un mensaje de error
                             echo "Error en la consulta: " . $conexion->error;
                         }
                         ?>
                     </select>
                     <div class="invalid-feedback">Por favor ingrese un estado válido</div>
                 </div>
-
 
                 <div class="mb-4">
                     <label for="comprobante_url" class="form-label fw-bold">
@@ -491,7 +496,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                         pattern="https?://.+">
                     <div class="invalid-feedback">Por favor ingrese un enlace válido que comience con http:// o https://</div>
                 </div>
-
 
                 <div class="mb-4">
                     <label for="tiempo_pago" class="form-label fw-bold">
@@ -532,10 +536,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                         (function() {
                             var sw = document.getElementById('automatico');
                             var bloque = document.getElementById('bloque-medio-auto');
-
-                            function mostrar() {
-                                bloque.style.display = sw.checked ? 'block' : 'none';
-                            }
+                            function mostrar() { bloque.style.display = sw.checked ? 'block' : 'none'; }
                             sw.addEventListener('change', mostrar);
                             mostrar();
                         })();
@@ -572,11 +573,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         })();
     </script>
     <script>
-        // Función para formatear el número como pesos chilenos
         function formatPesoChile(value) {
-            value = value.replace(/[^0-9-]/g, ''); // Eliminar todo lo que no sea un número o el signo negativo
+            value = value.replace(/[^0-9-]/g, '');
             if (value.startsWith('-')) {
-                // Si el número es negativo, mantener el signo al formatear
                 return '-' + new Intl.NumberFormat('es-CL', {
                     style: 'currency',
                     currency: 'CLP'
@@ -589,14 +588,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             }
         }
 
-        // Obtener todos los campos de entrada con la clase 'valor_formateado'
         const montoInputs = document.querySelectorAll('.valor_formateado');
-
-        // Evento para formatear el valor mientras el usuario escribe en cada campo
         montoInputs.forEach(function(montoInput) {
             montoInput.addEventListener('input', function() {
                 let value = montoInput.value;
-                montoInput.value = formatPesoChile(value); // Aplicar el formato de peso chileno
+                montoInput.value = formatPesoChile(value);
             });
         });
     </script>
