@@ -47,19 +47,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nueva_compra_comparti
 }
 
 // Función para enlaces directos de pago online por servicio
+// Función para enlaces directos de pago online por servicio
 function obtenerEnlacePagoOnline($cuenta)
 {
     $nombre = mb_strtolower(trim($cuenta), 'UTF-8');
     $nombre = str_replace(['á', 'é', 'í', 'ó', 'ú'], ['a', 'e', 'i', 'o', 'u'], $nombre);
 
     if (str_contains($nombre, 'luz') || str_contains($nombre, 'enel')) {
-        return 'https://www.enel.cl/es/clientes/consultar-y-pagar-cuenta.html';
+        return 'https://eepa.cl/pago-express/';
     }
     if (str_contains($nombre, 'agua')) {
         return 'https://www.aguasandinas.cl/web/aguasandinas/pagar-mi-cuenta';
     }
     if (str_contains($nombre, 'vtr')) {
-        return 'https://vtr.com/lugares-de-pago';
+        return 'https://sucursalvirtual.clarochile.cl/PagoExpress/index';
     }
 
     return null;
@@ -71,53 +72,51 @@ if (isset($pdo)) {
 }
 
 if (isset($_GET['pendientes'])) {
-    $where = "WHERE p.Estado ='Pendiente'";
+    $where = "WHERE p.Estado = 'Pendiente'";
     $texto_filtro = "Distribución de Gastos (Pendientes)";
 } else if (isset($_GET['mesactual'])) {
-    $where = "WHERE p.Estado ='Pendiente' AND MONTH(p.Fecha_Vencimiento) = MONTH(CURRENT_DATE) AND YEAR(p.Fecha_Vencimiento) = YEAR(CURRENT_DATE)";
+    $where = "WHERE p.Estado = 'Pendiente' AND MONTH(p.Fecha_Vencimiento) = MONTH(CURRENT_DATE) AND YEAR(p.Fecha_Vencimiento) = YEAR(CURRENT_DATE)";
     $texto_filtro = "Distribución de Gastos (Mes Actual)";
 } else {
     $where = "";
     $texto_filtro = "Distribución de Gastos";
 }
 
-// Obtener los pagos del mes actual con mejor formato de fecha
+// Obtener los pagos: los pendientes se ordenan del más próximo al más lejano, y los pagados del más reciente al más antiguo
 $stmt = $pdo->query("SELECT 
     p.*,
-    DATE_FORMAT(p.Fecha_Pago, '%d/%m/%Y %H:%i') as Fecha_Pagado, 
-    DATE_FORMAT(p.Fecha_Vencimiento, '%d/%m/%Y') as Fecha_Formateada 
+    DATE_FORMAT(p.Fecha_Pago, '%d/%m/%Y %H:%i') AS Fecha_Pagado, 
+    DATE_FORMAT(p.Fecha_Vencimiento, '%d/%m/%Y') AS Fecha_Formateada 
     FROM pagos p 
     LEFT JOIN gastos g ON p.gasto_id = g.ID 
     LEFT JOIN detalle d ON g.ID_Detalle = d.ID 
     $where
-    ORDER BY p.Estado DESC, 
-    p.Fecha_Vencimiento DESC 
+    ORDER BY 
+        p.Estado DESC, 
+        CASE WHEN p.Estado = 'Pendiente' THEN p.Fecha_Vencimiento END ASC,
+        p.Fecha_Vencimiento DESC 
     LIMIT 30");
 
 $fecha_actual_formateada = date('d/m/Y');
 
-$cuentas = $conexion->query("SELECT COUNT(DISTINCT Cuenta) AS total FROM pagos");
-$limite = $cuentas->fetch_assoc()['total'] * 30;
-
-// Consulta para obtener los datos históricos agrupados por categoría y mes para el gráfico
+// Consulta histórica de los últimos 24 meses (solo pagos realizados con fecha válida)
 $sql = "
 SELECT 
     p.Cuenta AS categoria,
     DATE_FORMAT(p.Fecha_Pago, '%Y-%m') AS mes,
     SUM(p.Valor) AS total_categoria
 FROM pagos p
-LEFT JOIN gastos g ON p.gasto_id = g.ID
-LEFT JOIN detalle d ON g.ID_Detalle = d.ID
 WHERE 
-    p.Fecha_Pago IS NOT NULL
-    AND p.Fecha_Pago <> '0000-00-00'
+    p.Estado = 'Pagado'
+    AND p.Fecha_Pago IS NOT NULL
+    AND p.Fecha_Pago > '1000-01-01 00:00:00'
+    AND p.Fecha_Pago >= DATE_SUB(CURDATE(), INTERVAL 24 MONTH)
 GROUP BY 
     p.Cuenta,
     DATE_FORMAT(p.Fecha_Pago, '%Y-%m')
 ORDER BY 
-    mes DESC,
+    mes ASC,
     categoria ASC
-LIMIT $limite;
 ";
 
 $result = $conexion->query($sql);
@@ -144,10 +143,11 @@ $meses = [
 $año_inicio = 2024;
 $año_fin = date("Y");
 
+// Crear el array de mapeo dinámicamente incluyendo el año
 for ($año = $año_inicio; $año <= $año_fin; $año++) {
     foreach ($meses as $index => $nombre_mes) {
-        $mes_numero = str_pad($index + 1, 2, "0", STR_PAD_LEFT);
-        $meses_nombres["$año-$mes_numero"] = $nombre_mes;
+        $mes_numero = str_pad($index + 1, 2, "0", STR_PAD_LEFT); // Formato MM
+        $meses_nombres["$año-$mes_numero"] = "$nombre_mes $año";
     }
 }
 
@@ -911,7 +911,10 @@ try {
 
             var option = {
                 tooltip: {
-                    trigger: 'axis'
+                    trigger: 'axis',
+                    valueFormatter: function(value) {
+                        return '$' + Number(value).toLocaleString('es-CL');
+                    }
                 },
                 legend: {
                     top: '-1%'
