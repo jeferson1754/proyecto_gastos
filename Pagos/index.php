@@ -1,6 +1,25 @@
 <?php
 include('../bd.php');
 
+function obtenerEnlacePagoOnline($cuenta)
+{
+    // Normalizar texto (minúsculas y sin tildes)
+    $nombre = mb_strtolower(trim($cuenta), 'UTF-8');
+    $nombre = str_replace(['á', 'é', 'í', 'ó', 'ú'], ['a', 'e', 'i', 'o', 'u'], $nombre);
+
+    if (str_contains($nombre, 'luz') || str_contains($nombre, 'enel')) {
+        return 'https://eepa.cl/pago-express/';
+    }
+    if (str_contains($nombre, 'agua')) {
+        return 'https://www.aguasandinas.cl/web/aguasandinas/pagar-mi-cuenta';
+    }
+    if (str_contains($nombre, 'vtr')) {
+        return 'https://sucursalvirtual.clarochile.cl/PagoExpress/index';
+    }
+
+    return null;
+}
+
 // Pagos automáticos vencidos: se registran solos antes de listar
 if (isset($pdo)) {
     procesarPagosAutomaticos($pdo);
@@ -488,7 +507,18 @@ foreach ($datos_pie as $row) {
                             $config = obtenerConfiguracionGasto($pago);
                         ?>
                             <tr>
-                                <td><?= htmlspecialchars($pago['Cuenta']) ?></td>
+                                <td><?php $url_pago = obtenerEnlacePagoOnline($pago['Cuenta']); ?>
+                                    <?php if ($url_pago): ?>
+                                        <a href="<?= htmlspecialchars($url_pago) ?>"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            class="text-decoration-none text-primary">
+                                            <?= htmlspecialchars($pago['Cuenta']) ?> <i class="fas fa-external-link-alt small ms-1"></i>
+                                        </a>
+                                    <?php else: ?>
+                                        <span><?= htmlspecialchars($pago['Cuenta']) ?></span>
+                                    <?php endif; ?>
+                                </td>
                                 <td class="valor-cell" title="<?= $config['texto'] ?>">
 
                                     <?php if ($flechita): ?>
@@ -522,7 +552,7 @@ foreach ($datos_pie as $row) {
                                 </td>
                                 <td><?= ($pago['Fecha_Pagado'] && $pago['Fecha_Pagado'] != '00/00/0000 00:00') ? $pago['Fecha_Pagado'] : '<span class="text-muted">-</span>' ?></td>
                                 <td>
-                                    <a href="./cuenta_editar.php?id=<?= $pago['ID'] ?>" class="btn btn-warning btn-sm">
+                                    <a href="./cuenta_editar.php?id=<?= $pago['ID'] ?>" class="btn btn-warning btn-sm" title="Editar">
                                         <i class="fas fa-edit"></i>
                                     </a>
                                     <?php if ($pago['Estado'] == 'Pendiente' && empty($pago['Automatico'])): ?>
@@ -603,7 +633,17 @@ foreach ($datos_pie as $row) {
                                     break;
                             }
                             ?>
-                            <span><?php echo htmlspecialchars($pago['Cuenta']); ?></span>
+                            <?php $url_pago = obtenerEnlacePagoOnline($pago['Cuenta']); ?>
+                            <?php if ($url_pago): ?>
+                                <a href="<?= htmlspecialchars($url_pago) ?>"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="text-decoration-none text-primary">
+                                    <?= htmlspecialchars($pago['Cuenta']) ?> <i class="fas fa-external-link-alt small ms-1"></i>
+                                </a>
+                            <?php else: ?>
+                                <span><?= htmlspecialchars($pago['Cuenta']) ?></span>
+                            <?php endif; ?>
                         </div>
 
                         <span class="badge estado-badge <?php echo $config['class']; ?>">
@@ -651,13 +691,13 @@ foreach ($datos_pie as $row) {
                                 </a>
                             <?php endif; ?>
                         </div>
-                        <div class="mobile-card-item" style="border-bottom: none; justify-content: center;">
+                        <div class="mobile-card-item d-flex flex-wrap gap-2" style="border-bottom: none; justify-content: center;">
                             <a href="./cuenta_editar.php?id=<?php echo $pago['ID']; ?>" class="btn btn-warning btn-sm">
                                 <i class="fas fa-edit me-1"></i>Editar
                             </a>
                             <?php if ($pago['Estado'] == 'Pendiente' && empty($pago['Automatico'])): ?>
                                 <button type="button"
-                                    class="btn btn-sm btn-success btn-pagar-rapido ms-2"
+                                    class="btn btn-sm btn-success btn-pagar-rapido"
                                     data-id="<?= $pago['ID'] ?>"
                                     data-monto="<?= number_format($pago['Valor'], 0, '', '.') ?>"
                                     data-vencimiento="<?= $pago['Fecha_Formateada'] ?>"
