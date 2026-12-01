@@ -586,7 +586,8 @@ try {
                         $pagos_array = $stmt->fetchAll();
 
                         $valores_referencia = [];
-                        $referencia_query = $pdo->query("SELECT Cuenta, Valor FROM pagos WHERE Estado = 'Pagado' ORDER BY Fecha_Vencimiento DESC");
+                        $referencia_query = $pdo->query("SELECT Cuenta, Valor FROM pagos WHERE Estado = 'Pagado' ORDER BY estado DESC, CASE WHEN estado = 'Pendiente' THEN Fecha_Vencimiento END ASC, Fecha_Vencimiento DESC;
+                        ");
                         while ($ref = $referencia_query->fetch()) {
                             if (!isset($valores_referencia[$ref['Cuenta']])) {
                                 $valores_referencia[$ref['Cuenta']] = (float)$ref['Valor'];
@@ -603,25 +604,28 @@ try {
                             $flechita = '';
                             $flechita_class = '';
 
-                            if (!isset($ya_mostrado[$cuenta])) {
+                            // --- LÓGICA DE LA FLECHA ---
+                            if ($pago['Estado'] === 'Pendiente') {
                                 if (isset($valores_referencia[$cuenta])) {
                                     $valor_anterior = $valores_referencia[$cuenta];
 
                                     if ($valor_actual > $valor_anterior) {
+                                        // Subió: Flecha hacia arriba, color rojo (alerta de gasto)
                                         $flechita = '<i class="fas fa-arrow-up small"></i>';
                                         $flechita_class = 'text-danger';
                                         $texto_flechita = 'Aumentó respecto al mes anterior';
                                     } elseif ($valor_actual < $valor_anterior) {
+                                        // Bajó: Flecha hacia abajo, color verde (ahorro)
                                         $flechita = '<i class="fas fa-arrow-down small"></i>';
                                         $flechita_class = 'text-success';
                                         $texto_flechita = 'Disminuyó respecto al mes anterior';
                                     } else {
+                                        // Se mantuvo igual: Guion sutil
                                         $flechita = '<i class="fas fa-minus small" style="font-size: 0.7rem;"></i>';
                                         $flechita_class = 'text-muted';
                                         $texto_flechita = 'Se mantuvo igual respecto al mes anterior';
                                     }
                                 }
-                                $ya_mostrado[$cuenta] = true;
                             }
 
                             $fecha_obj = DateTime::createFromFormat('d/m/Y', $pago['Fecha_Formateada']);
