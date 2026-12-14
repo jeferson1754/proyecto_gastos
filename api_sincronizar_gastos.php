@@ -10,6 +10,10 @@
 // }
 // Ambas llaves son opcionales, pero debe venir al menos una.
 // Un ítem dentro de "gastos" con "tipo": "Ingreso" también se trata como ingreso.
+//
+// Respuesta: además de los totales, "ok" lista los índices (posición en el arreglo enviado) que
+// quedaron registrados, ya sea porque se insertaron ahora o porque ya existían (reintento).
+// El script solo debe marcar como "Sincronizado" las filas que aparecen en "ok".
 
 header('Content-Type: application/json; charset=utf-8');
 include('bd.php'); // Incluye tu conexión y funciones auxiliares
@@ -206,7 +210,7 @@ foreach ($items as $item) {
         // Con crédito: se suma a la factura de la tarjeta (ciclo según la fecha de la compra) y
         // el gasto queda siempre como externo con medio 2, aunque la hoja diga "Del sistema".
         if (!$esIngreso) {
-            $configuracionPago = procesarLogicaMetodoPago($pdo, $valor, null, $fecha);
+            $configuracionPago = procesarLogicaMetodoPago($pdo, $valor, $medio_pago, null, $fecha);
             if ($configuracionPago['id_medio'] == 2) {
                 $fuente_dinero = $configuracionPago['origen'];
                 $medio_pago = (string)$configuracionPago['id_medio'];
@@ -251,9 +255,6 @@ foreach ($items as $item) {
             // Ingreso: dinero del sistema, débito (igual que agregar_ingresos.php)
             $fuente_dinero = 'sistema';
             $medio_pago = '1';
-        }else{
-            $medio_pago ='1';
-            $fuente_dinero = 'sistema';
         }
 
         $stmt = $pdo->prepare("
@@ -284,6 +285,7 @@ foreach ($items as $item) {
 
 echo json_encode([
     "success"             => true,
+    "version"             => "sync-v2",                          // si no aparece, responde el archivo antiguo
     "procesados"          => $nuevos_gastos + $nuevos_ingresos, // registros NUEVOS insertados
     "procesados_gastos"   => $nuevos_gastos,
     "procesados_ingresos" => $nuevos_ingresos,
