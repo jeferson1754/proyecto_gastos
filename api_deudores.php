@@ -28,7 +28,7 @@ try {
     $nombre = trim($_GET['nombre'] ?? '');
     $params = [];
 
-    $sql = "SELECT ID, Nombre, Total_Deuda FROM deudor WHERE Total_Deuda != 0";
+    $sql = "SELECT ID, Nombre, Total_Deuda FROM deudor WHERE 1=1";
 
     if ($nombre !== '') {
         $sql .= " AND Nombre LIKE :nombre";
@@ -52,7 +52,8 @@ try {
         } else {
             $total_a_favor += abs($deuda);
         }
-        $resultado[] = [
+       $resultado[] = [
+            "id"           => (int)$fila['ID'],
             "nombre"       => $fila['Nombre'],
             "deuda_actual" => $deuda
         ];

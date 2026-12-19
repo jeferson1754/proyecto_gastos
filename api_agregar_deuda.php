@@ -1,87 +1,98 @@
 <?php
 header('Content-Type: application/json; charset=utf-8');
-require_once 'bd.php'; // ajusta la ruta si está un nivel arriba: ../bd.php
 
-$rawInput = file_get_contents('php://input');
-$data = json_decode($rawInput, true) ?: [];
+// Cambia esta clave para que sea exactamente igual a tu WEB_API_KEY en Apps Script
+$CLAVE_SECRETA = "TU_CLAVE_SECRETA_SUPER_SEGURA";
 
-$apikey = $_GET['apikey'] ?? ($data['apikey'] ?? '');
-if ($apikey !== $API_KEY_ESPERADA) {
+// Aceptar tanto JSON por POST como parámetros por GET
+$inputRaw = file_get_contents('php://input');
+$inputJson = json_decode($inputRaw, true) ?: [];
+
+$apikey = $_GET['apikey'] ?? $_POST['apikey'] ?? $inputJson['apikey'] ?? '';
+if ($apikey !== $CLAVE_SECRETA) {
     http_response_code(401);
-    echo json_encode(['success' => false, 'error' => 'API Key inválida']);
+    echo json_encode(["success" => false, "error" => "No autorizado. Clave incorrecta."], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
-$id_deudor = intval($data['id_deudor'] ?? 0);
-$valor = intval($data['monto'] ?? 0);
+$id_deudor = (int)($inputJson['id_deudor'] ?? $_POST['id_deudor'] ?? $_GET['id_deudor'] ?? 0);
+$valor     = (int)round((float)($inputJson['monto'] ?? $_POST['monto'] ?? $_GET['monto'] ?? 0));
 
 if ($id_deudor <= 0 || $valor <= 0) {
-    echo json_encode(['success' => false, 'error' => 'ID de deudor o monto inválido']);
+    http_response_code(400);
+    echo json_encode(["success" => false, "error" => "ID de deudor o monto inválido."], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
+include('bd.php');
+
 try {
-    $pdo = new PDO("mysql:host=$host;dbname=$database;charset=utf8mb4", $user, $password);
+    if (!isset($pdo)) {
+        $pdo = new PDO("mysql:host=$host;dbname=$database;charset=utf8mb4", $user, $password);
+    }
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    $id_detalle = 1; // Mismo ID fijo que usa tu agregar_deuda.php web
-
+    $id_detalle = 1;
     $pdo->beginTransaction();
 
-    // 1. Verificar duplicados en los últimos 10 segundos
-    $stmtCheck = $pdo->prepare("
-        SELECT ID FROM deudas
+    // Evitar duplicados en los últimos 10 segundos
+    $stmt = $pdo->prepare("
+        SELECT ID
+        FROM deudas
         WHERE ID_Deudor = :id_deudor
           AND ID_Detalle = :id_detalle
           AND Monto = :valor
           AND Fecha_Deuda >= DATE_SUB(NOW(), INTERVAL 10 SECOND)
         LIMIT 1
     ");
-    $stmtCheck->execute([
-        ':id_deudor' => $id_deudor,
+    $stmt->execute([
+        ':id_deudor'  => $id_deudor,
         ':id_detalle' => $id_detalle,
-        ':valor' => $valor
+        ':valor'      => $valor
     ]);
 
-    if (!$stmtCheck->fetch()) {
-        // 2. Insertar en tabla deudas
+    if (!$stmt->fetch()) {
         $stmtInsert = $pdo->prepare("
             INSERT INTO deudas (ID_Deudor, ID_Detalle, Monto, Fecha_Deuda)
             VALUES (:id_deudor, :id_detalle, :valor, NOW())
         ");
         $stmtInsert->execute([
-            ':id_deudor' => $id_deudor,
+            ':id_deudor'  => $id_deudor,
             ':id_detalle' => $id_detalle,
-            ':valor' => $valor
+            ':valor'      => $valor
         ]);
     }
 
-    // 3. Recalcular Total_Deuda (igual que tu web)
+    // Actualizar Total_Deuda solo para este deudor
     $stmtUpdate = $pdo->prepare("
         UPDATE deudor
-        SET Total_Deuda = COALESCE((
-            SELECT SUM(Monto)
+        SET Total_Deuda = (
+            SELECT COALESCE(SUM(Monto), 0)
             FROM deudas
-            WHERE deudor.ID = deudas.ID_Deudor
-        ), 0)
+            WHERE ID_Deudor = :id_deudor
+        )
+        WHERE ID = :id_deudor
     ");
-    $stmtUpdate->execute();
+    $stmtUpdate->execute([':id_deudor' => $id_deudor]);
 
-    // 4. Obtener nombre y nuevo saldo total del deudor para responder a Telegram
-    $stmtInfo = $pdo->prepare("SELECT nombre, Total_Deuda FROM deudor WHERE ID = :id LIMIT 1");
-    $stmtInfo->execute([':id' => $id_deudor]);
-    $deudorInfo = $stmtInfo->fetch(PDO::FETCH_ASSOC);
+    // Obtener nombre y nuevo total actualizado
+    $stmtInfo = $pdo->prepare("SELECT Nombre, Total_Deuda FROM deudor WHERE ID = :id_deudor LIMIT 1");
+    $stmtInfo->execute([':id_deudor' => $id_deudor]);
+    $deudor = $stmtInfo->fetch(PDO::FETCH_ASSOC);
 
     $pdo->commit();
 
     echo json_encode([
-        'success' => true,
-        'deudor' => $deudorInfo['nombre'] ?? 'Deudor',
-        'nuevo_total' => intval($deudorInfo['Total_Deuda'] ?? 0)
-    ]);
+        "success"     => true,
+        "ok"          => true,
+        "deudor"      => $deudor['Nombre'] ?? "Deudor",
+        "nuevo_total" => (float)($deudor['Total_Deuda'] ?? 0)
+    ], JSON_UNESCAPED_UNICODE);
+
 } catch (Exception $e) {
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    http_response_code(500);
+    echo json_encode(["success" => false, "error" => $e->getMessage()], JSON_UNESCAPED_UNICODE);
 }
